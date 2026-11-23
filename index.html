@@ -144,6 +144,8 @@
   .fc-quick { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 10px; }
   .fc-quick button { padding: 4px 12px; font-size: 12px; }
   #fc-chart svg text { font-family: inherit; }
+  .fc-focus { display: flex; align-items: center; gap: 10px; margin: 2px 0 4px; font-size: 14px; font-weight: 600; color: #FFFFFF; flex-wrap: wrap; }
+  #fc-reset { padding: 3px 10px; font-size: 11px; }
   .act-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 10px; margin-top: 4px; }
   .act-card { border: 1px solid #262626; border-left: 4px solid var(--c, #333); border-radius: 10px; padding: 10px 12px; background: #101010; }
   .act-card.now { border-color: #FFFFFF; border-left-color: var(--c, #fff); box-shadow: 0 0 0 1px rgba(255,255,255,0.25); }
@@ -243,9 +245,10 @@
       <button data-lead="0">Now</button><button data-lead="3">+3 h</button><button data-lead="6">+6 h</button>
       <button data-lead="12">+12 h</button><button data-lead="18">+18 h</button><button data-lead="24">+24 h</button>
     </div>
+    <div class="fc-focus"><span id="fc-region"></span><button id="fc-reset" style="display:none">Back to Central</button></div>
     <div id="fc-chart"></div>
     <div id="fc-summary" style="margin-top:8px"></div>
-    <div class="guide-note">PSI is NEA's 24-hour index, so it changes slowly from hour to hour. These forecasts use only each region's PSI history (now, 6 hours ago and 24 hours ago), not weather. Chart lines are the five regions, with the one being described in white. On held-out test data these forecasts beat "no change" by about 8 to 11% from +3 h to +24 h; at +1 h the latest reading is used. <span id="fc-lagnote"></span></div>
+    <div class="guide-note">PSI is NEA's 24-hour index, so it changes slowly from hour to hour. These forecasts use only each region's PSI history (now, 6 hours ago and 24 hours ago), not weather. The chart shows one region at a time: Central until you click a spot, then that spot's region. Its vertical axis is zoomed to fit the forecast, so small changes look bigger than they are; the shaded bands show the PSI levels. On held-out test data these forecasts beat "no change" by about 8 to 11% from +3 h to +24 h; at +1 h the latest reading is used. <span id="fc-lagnote"></span></div>
   </div>
 
   <div class="legend">
@@ -1257,9 +1260,7 @@ function redrawAll() {
 // ---------- time frame label, forecast chart and activity guide ----------
 function focusRegion() {
   if (state.lastSelection) return nearestRegion(state.lastSelection.lat, state.lastSelection.lng);
-  let best = REGION_KEYS[0];
-  REGION_KEYS.forEach(k => { if (state.current[k] > state.current[best]) best = k; });
-  return best;
+  return 'central';
 }
 
 function renderWhenChip() {
@@ -1277,55 +1278,110 @@ function renderWhenChip() {
                    '</span><span class="more" style="color:#6E6E6E">' + extra + '</span>';
 }
 
-function drawTimeline() {
-  const W = 660, H = 232, X0 = 40, X1 = 598, Y0 = 14, Y1 = 196;
-  const series = {};
-  let maxV = 0;
-  REGION_KEYS.forEach(k => {
-    series[k] = [];
-    for (let h = 0; h <= 24; h++) { const v = hourlyPredict(k, h); series[k].push(v); if (v > maxV) maxV = v; }
-  });
-  const yMax = Math.max(120, Math.ceil((maxV + 10) / 50) * 50);
+// ---------- one-region forecast chart ----------
+function seriesFor(region) {
+  const s = [];
+  for (let h = 0; h <= 24; h++) s.push(hourlyPredict(region, h));
+  return s;
+}
+
+function niceStep(raw) {
+  const steps = [1, 2, 5, 10, 20, 25, 50];
+  for (let i = 0; i < steps.length; i++) if (steps[i] >= raw) return steps[i];
+  return 50;
+}
+
+// A readable vertical range for one line: padded around the data, never tighter than 10 PSI points
+function chartRange(vals) {
+  const lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+  const pad = Math.max(3, (hi - lo) * 0.3);
+  let a = lo - pad, b = hi + pad;
+  if (b - a < 10) { const m = (a + b) / 2; a = m - 5; b = m + 5; }
+  const step = niceStep((b - a) / 5);
+  return { min: Math.max(0, Math.floor(a / step) * step), max: Math.ceil(b / step) * step };
+}
+
+function renderTimelineSvg(vals, rng) {
+  const W = 660, H = 236, X0 = 44, X1 = 552, Y0 = 22, Y1 = 196;
+  const span = (rng.max - rng.min) || 1;
   const x = h => X0 + (X1 - X0) * h / 24;
-  const y = v => Y1 - (Y1 - Y0) * Math.min(v, yMax) / yMax;
-  const focus = focusRegion();
-  let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Predicted PSI for the next 24 hours, by region">';
-  [[0, 50], [50, 100], [100, 200], [200, 300]].forEach(b => {
-    if (b[0] >= yMax) return;
-    const hi = Math.min(b[1], yMax);
-    s += '<rect x="' + X0 + '" y="' + y(hi).toFixed(1) + '" width="' + (X1 - X0) + '" height="' + (y(b[0]) - y(hi)).toFixed(1) +
-         '" fill="' + getGaugeColor((b[0] + b[1]) / 2) + '" opacity="0.16"/>';
+  const y = v => Y1 - (Y1 - Y0) * (Math.max(rng.min, Math.min(v, rng.max)) - rng.min) / span;
+  const step = niceStep(span / 5);
+  let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Predicted PSI for the next 24 hours">';
+  // PSI bands inside the visible range, named in the right-hand margin
+  [[0, 50, 'Good'], [50, 100, 'Moderate'], [100, 200, 'Unhealthy'], [200, 300, 'Very unhealthy']].forEach(b => {
+    if (b[1] <= rng.min || b[0] >= rng.max) return;
+    const lo = Math.max(b[0], rng.min), hi = Math.min(b[1], rng.max);
+    s += '<rect x="' + X0 + '" y="' + y(hi).toFixed(1) + '" width="' + (X1 - X0) + '" height="' + (y(lo) - y(hi)).toFixed(1) +
+         '" fill="' + getGaugeColor((b[0] + b[1]) / 2) + '" opacity="0.18"/>' +
+         '<text x="' + (X1 + 8) + '" y="' + (((y(lo) + y(hi)) / 2) + 3).toFixed(1) + '" fill="#B8B8B8" font-size="10">' + b[2] + '</text>';
   });
-  for (let v = 0; v <= yMax; v += 50) {
-    s += '<line x1="' + X0 + '" x2="' + X1 + '" y1="' + y(v).toFixed(1) + '" y2="' + y(v).toFixed(1) + '" stroke="#2A2A2A" stroke-width="1"/>' +
+  // horizontal grid and PSI labels
+  for (let v = Math.ceil(rng.min / step) * step; v <= rng.max + 1e-6; v += step) {
+    s += '<line x1="' + X0 + '" x2="' + X1 + '" y1="' + y(v).toFixed(1) + '" y2="' + y(v).toFixed(1) + '" stroke="#2E2E2E" stroke-width="1"/>' +
          '<text x="' + (X0 - 6) + '" y="' + (y(v) + 3).toFixed(1) + '" fill="#9A9A9A" font-size="10" text-anchor="end">' + v + '</text>';
   }
-  for (let h = 0; h <= 24; h += 6) {
-    s += '<text x="' + x(h).toFixed(1) + '" y="' + (Y1 + 16) + '" fill="#9A9A9A" font-size="10" text-anchor="middle">' +
-         (h === 0 ? 'Now' : cleanFmt(FMT_HOUR.format(timeAt(h)))) + '</text>';
+  // time axis: a tick every 3 hours, a label every 6
+  for (let h = 0; h <= 24; h += 3) {
+    s += '<line x1="' + x(h).toFixed(1) + '" x2="' + x(h).toFixed(1) + '" y1="' + Y1 + '" y2="' + (Y1 + 4) + '" stroke="#6E6E6E"/>';
+    if (h % 6 === 0) s += '<text x="' + x(h).toFixed(1) + '" y="' + (Y1 + 17) + '" fill="#9A9A9A" font-size="10" text-anchor="middle">' +
+                          (h === 0 ? 'Now' : cleanFmt(FMT_HOUR.format(timeAt(h)))) + '</text>';
   }
-  const order = REGION_KEYS.filter(k => k !== focus).concat([focus]);
-  order.forEach(k => {
-    const pts = series[k].map((v, h) => x(h).toFixed(1) + ',' + y(v).toFixed(1)).join(' ');
-    const isF = k === focus;
-    s += '<polyline points="' + pts + '" fill="none" stroke="' + (isF ? '#FFFFFF' : '#6F6F6F') + '" stroke-width="' + (isF ? 3 : 1.5) + '" stroke-linejoin="round"/>';
-  });
-  // region names at the right-hand end, nudged apart so they do not overlap
-  const labels = REGION_KEYS.map(k => ({ k: k, y: y(series[k][24]) })).sort((a, b) => a.y - b.y);
-  for (let i = 1; i < labels.length; i++) if (labels[i].y - labels[i - 1].y < 11) labels[i].y = labels[i - 1].y + 11;
-  labels.forEach(l => {
-    const isF = l.k === focus;
-    s += '<text x="' + (X1 + 6) + '" y="' + (l.y + 3).toFixed(1) + '" fill="' + (isF ? '#FFFFFF' : '#9A9A9A') + '" font-size="10" font-weight="' + (isF ? 700 : 400) + '">' + REGION_NAMES[l.k] + '</text>';
-  });
-  const xl = x(state.lead);
-  s += '<line x1="' + xl.toFixed(1) + '" x2="' + xl.toFixed(1) + '" y1="' + Y0 + '" y2="' + Y1 + '" stroke="#FFFFFF" stroke-width="1" stroke-dasharray="4 3" opacity="0.7"/>';
-  order.forEach(k => {
-    const v = series[k][state.lead], isF = k === focus;
-    s += '<circle cx="' + xl.toFixed(1) + '" cy="' + y(v).toFixed(1) + '" r="' + (isF ? 5 : 3.5) + '" fill="' + getGaugeColor(v) + '" stroke="#FFFFFF" stroke-width="' + (isF ? 2 : 1) + '"/>';
-  });
-  s += '</svg>';
-  document.getElementById('fc-chart').innerHTML = s;
-  return { series: series, focus: focus };
+  s += '<text x="10" y="' + (Y0 - 8) + '" fill="#6E6E6E" font-size="10">PSI</text>';
+  // the forecast line and an hourly dot
+  s += '<polyline points="' + vals.map((v, h) => x(h).toFixed(1) + ',' + y(v).toFixed(1)).join(' ') +
+       '" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>';
+  vals.forEach((v, h) => { s += '<circle cx="' + x(h).toFixed(1) + '" cy="' + y(v).toFixed(1) + '" r="2.4" fill="#FFFFFF"/>'; });
+  // label the lowest and highest hours so a flat-looking line can still be read
+  const rounded = vals.map(v => Math.round(v));
+  const lo = Math.min.apply(null, rounded), hi = Math.max.apply(null, rounded);
+  const halo = ' stroke="#0D0D0D" stroke-width="3" paint-order="stroke" ';
+  if (hi !== lo) {
+    const iHi = rounded.indexOf(hi), iLo = rounded.indexOf(lo);
+    if (iHi !== state.lead) s += '<text x="' + x(iHi).toFixed(1) + '" y="' + (y(vals[iHi]) - 9).toFixed(1) + '" fill="#C7C7C7" font-size="10" text-anchor="middle"' + halo + '>' + hi + '</text>';
+    if (iLo !== state.lead) s += '<text x="' + x(iLo).toFixed(1) + '" y="' + (y(vals[iLo]) + 17).toFixed(1) + '" fill="#C7C7C7" font-size="10" text-anchor="middle"' + halo + '>' + lo + '</text>';
+  }
+  // the selected hour
+  const xl = x(state.lead), vSel = vals[Math.max(0, Math.min(24, state.lead))];
+  s += '<line x1="' + xl.toFixed(1) + '" x2="' + xl.toFixed(1) + '" y1="' + Y0 + '" y2="' + Y1 + '" stroke="#FFFFFF" stroke-width="1" stroke-dasharray="4 3" opacity="0.6"/>' +
+       '<circle cx="' + xl.toFixed(1) + '" cy="' + y(vSel).toFixed(1) + '" r="6" fill="' + getGaugeColor(vSel) + '" stroke="#FFFFFF" stroke-width="2"/>' +
+       '<text x="' + xl.toFixed(1) + '" y="' + (y(vSel) - 12).toFixed(1) + '" fill="#FFFFFF" font-size="12" font-weight="700" text-anchor="middle"' + halo + '>' + Math.round(vSel) + '</text>';
+  return s + '</svg>';
+}
+
+let tlState = null, tlAnim = null;
+const REDUCED_MOTION = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+// Draws the chart; when the region changes, the old line morphs into the new one
+function drawTimeline(region, vals) {
+  const holder = document.getElementById('fc-chart');
+  const rng = chartRange(vals);
+  if (tlAnim) { cancelAnimationFrame(tlAnim); tlAnim = null; }
+  if (tlState && tlState.region !== region && !REDUCED_MOTION) {
+    const from = tlState, t0 = performance.now(), dur = 450;
+    const frame = now => {
+      const k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      const v = vals.map((b, i) => from.vals[i] + (b - from.vals[i]) * e);
+      const r = { min: from.rng.min + (rng.min - from.rng.min) * e, max: from.rng.max + (rng.max - from.rng.max) * e };
+      holder.innerHTML = renderTimelineSvg(v, r);
+      tlAnim = k < 1 ? requestAnimationFrame(frame) : null;
+    };
+    tlAnim = requestAnimationFrame(frame);
+  } else {
+    holder.innerHTML = renderTimelineSvg(vals, rng);
+  }
+  tlState = { region: region, vals: vals, rng: rng };
+}
+
+function clearSelection() {
+  state.lastSelection = null;
+  if (selMarker) { map.removeLayer(selMarker); selMarker = null; }
+  map.closePopup();
+  const panel = document.getElementById('selected');
+  panel.innerHTML = 'Click anywhere on the map, or tap a recreation area, court or playground, to see the predicted PSI for that spot.';
+  panel.style.borderLeft = '';
+  renderForecast();
+  highlightActivity();
 }
 
 function renderForecast() {
@@ -1335,14 +1391,28 @@ function renderForecast() {
   if (!show) return;
   document.getElementById('lead-slider').value = state.lead;
   document.getElementById('fc-when').textContent = state.lead === 0 ? '(showing now: latest NEA reading)' : '(showing ' + timeLabel(state.lead) + ', +' + state.lead + ' h)';
-  const info = drawTimeline();
-  const vals = info.series[info.focus];
+
+  const focus = focusRegion(), vals = seriesFor(focus), sel = state.lastSelection;
+  // heading: the region, plus the place that was picked
+  let place = '';
+  if (sel && !/^(North|South|East|West|Central) region$/.test(sel.label)) {
+    place = sel.label === 'Selected spot' ? 'the spot you picked' : sel.label.replace(/\s*\([^)]*region\)/i, '');
+  }
+  document.getElementById('fc-region').innerHTML = REGION_NAMES[focus] + ' region' +
+    (place ? '<span style="font-weight:400;color:#9A9A9A"> for ' + place + '</span>'
+           : (sel ? '' : '<span style="font-weight:400;color:#9A9A9A"> (default view)</span>'));
+  document.getElementById('fc-reset').style.display = sel ? 'inline-block' : 'none';
+
+  drawTimeline(focus, vals);
+
   const lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
-  const bLo = getBand(lo), bHi = getBand(hi);
-  const who = REGION_NAMES[info.focus] + ' region' + (state.lastSelection ? '' : ' (highest right now)');
-  const msg = bLo === bHi
-    ? who + ': expected to stay <b>' + bHi + '</b> over the next 24 hours (PSI ' + lo + (lo === hi ? '' : ' to ' + hi) + ').'
-    : who + ': expected to move between <b>' + bLo + '</b> and <b>' + bHi + '</b> over the next 24 hours (PSI ' + lo + ' to ' + hi + ').';
+  const iLo = vals.indexOf(lo), iHi = vals.indexOf(hi);
+  const bLo = getBand(lo), bHi = getBand(hi), who = REGION_NAMES[focus] + ' region';
+  let msg = bLo === bHi
+    ? who + ': expected to stay <b>' + bHi + '</b> over the next 24 hours'
+    : who + ': expected to move between <b>' + bLo + '</b> and <b>' + bHi + '</b> over the next 24 hours';
+  msg += lo === hi ? ' (PSI ' + lo + ').'
+                   : ' (lowest ' + lo + ' at ' + timeLabel(iLo) + ', highest ' + hi + ' at ' + timeLabel(iHi) + ').';
   document.getElementById('fc-summary').innerHTML = msg + ' Click a spot on the map to see its region instead.';
   document.getElementById('fc-lagnote').textContent = state.lagNote;
 }
@@ -1750,6 +1820,7 @@ if (typeof L === 'undefined') {
   Object.keys(PLACE_KINDS).forEach(k =>
     document.getElementById(PLACE_KINDS[k].box).addEventListener('change', e => togglePlaces(k, e.target.checked)));
   document.getElementById('btn-refresh').addEventListener('click', loadAndPredict);
+  document.getElementById('fc-reset').addEventListener('click', clearSelection);
   document.getElementById('btn-locate').addEventListener('click', locateUser);
   loadAndPredict();
 }
