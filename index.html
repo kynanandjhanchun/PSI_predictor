@@ -848,8 +848,6 @@ function applyLayers() {
 // Street map sources, tried in order. Some networks block one provider and not another, and some
 // filters hang requests instead of refusing them, so each source also gets a time limit.
 const TILE_PROVIDERS = [
-  { name: 'CARTO Voyager', url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    opts: { subdomains: 'abcd', maxZoom: 19, attribution: '&copy; OpenStreetMap contributors &copy; CARTO' } },
   { name: 'OpenStreetMap', url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     opts: { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' } },
   { name: 'Esri World Street Map', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
